@@ -277,6 +277,7 @@ class UnitTestStage(Stage):
         unit_test_targets = [
             "@goldfish//...",
             "-@goldfish//:clang_tidy_report",
+            "@breakpad//symbol_tools/...",
         ]
         if ctx.env.is_windows() or not ctx.env.is_release:
             unit_test_targets.append("-@goldfish//emulator:external_unit_tests")
@@ -296,6 +297,7 @@ class UnitTestStage(Stage):
                     "-@goldfish//emulator/launcher/...",
                     "-@goldfish//emulator/tests/...",
                     "-@goldfish//emulator/tools/...",
+                    "-@breakpad//symbol_tools/...",
                 ]
             )
 

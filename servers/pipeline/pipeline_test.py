@@ -227,6 +227,7 @@ class PipelineTest(unittest.TestCase):
         targets = mock_bzl.test.call_args[0][0]
         self.assertIn("@goldfish//...", targets)
         self.assertIn("-@goldfish//:clang_tidy_report", targets)
+        self.assertIn("@breakpad//symbol_tools/...", targets)
         self.assertIn("@gfxstream//:gfxstream_unit_tests", targets)
 
         # Presubmit has no --config=lto, so --features must not be mutated (avoiding analysis cache discard)
@@ -436,6 +437,7 @@ class PipelineTest(unittest.TestCase):
         unit_stage.execute(self.ctx)
         win_cross_targets = mock_bzl.build.call_args[0][0]
         self.assertIn("-@goldfish//emulator/crashreport/...", win_cross_targets)
+        self.assertIn("-@breakpad//symbol_tools/...", win_cross_targets)
         self.assertNotIn(
             "-@goldfish//emulator/videobridge/java/...", win_cross_targets
         )
