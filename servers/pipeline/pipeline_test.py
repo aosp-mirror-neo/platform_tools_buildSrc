@@ -491,7 +491,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -506,7 +506,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIn(
             "@goldfish//emulator:package_goldfish_native_symbols", built_targets
         )
-        self.assertIn("@breakpad//:sym_upload", built_targets)
+        self.assertIn("@breakpad//symbol_tools:upload_symbols", built_targets)
         invocation_flags = mock_bzl.build.call_args[1]["invocation_flags"]
         self.assertTrue(any("symbols.profile.gz" in f for f in invocation_flags))
 
@@ -541,7 +541,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -581,7 +581,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -597,7 +597,7 @@ class PipelineTest(unittest.TestCase):
                 "@goldfish//emulator:package_goldfish_native_symbols",
             ],
         )
-        self.assertNotIn("@breakpad//:sym_upload", built_targets)
+        self.assertNotIn("@breakpad//symbol_tools:upload_symbols", built_targets)
         mock_uploader_cls.assert_called_once_with(self.mock_env, mock_bzl)
         mock_uploader.upload_from_zip.assert_called_once_with(
             Path("C:/out/symbols.zip"),

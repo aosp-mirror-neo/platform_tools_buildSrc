@@ -524,7 +524,7 @@ class SymbolUploadStage(Stage):
             "@goldfish//emulator:package_goldfish_native_symbols",
         ]
         aux_targets = (
-            [sym_upload.Symuploader.SYM_UPLOAD_TARGET]
+            [sym_upload.Symuploader.UPLOAD_TOOL_TARGET]
             if ctx.env.crashpad_symbol_server_key and not ctx.env.is_cross_compile()
             else []
         )
