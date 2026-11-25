@@ -51,18 +51,24 @@ def _is_env_memory_constrained(env: build_environment.BuildEnvironment) -> bool:
     return bool(env.is_macos())
 
 
+# Tests that fail only under Bazel's bash coverage wrapper on Windows. Windows
+# presubmits still run them with `bazel test`.
+_WINDOWS_COVERAGE_EXCLUDED_TESTS = (
+    # Sends CTRL_BREAK_EVENT to its own pid, which only targets the test when
+    # tw.exe starts it as a process group leader; under the wrapper's bash the
+    # process dies with STATUS_CONTROL_C_EXIT.
+    "@goldfish//emulator/libs/async:libuv_signal_handlers_test",
+)
+
+
 def _should_collect_coverage(env: build_environment.BuildEnvironment) -> bool:
-    """Returns True when unit tests should run under `bazel coverage` (native Linux/macOS release postsubmit builds)."""
-    if (
-        env.is_presubmit
-        or not env.is_release
-        or env.is_windows()
-        or env.is_cross_compile()
-    ):
+    """Returns True when unit tests should run under `bazel coverage` (native Linux/macOS/Windows release postsubmit builds)."""
+    if env.is_presubmit or not env.is_release or env.is_cross_compile():
         return False
     for check_fn, prefix in (
         (env.is_linux, "linux"),
         (env.is_macos, "mac"),
+        (env.is_windows, "windows"),
     ):
         res = check_fn()
         if MagicMock is not None and isinstance(res, MagicMock):
@@ -328,6 +334,10 @@ class UnitTestStage(Stage):
 
         tidy_build_flags = ctx.get_clang_tidy_build_flags()
         verb = "coverage" if _should_collect_coverage(ctx.env) else "test"
+        if verb == "coverage" and ctx.env.is_windows():
+            unit_test_targets.extend(
+                f"-{target}" for target in _WINDOWS_COVERAGE_EXCLUDED_TESTS
+            )
 
         inv_builder = (
             BazelInvocationBuilder(verb, ctx.env, ctx.startup_options)

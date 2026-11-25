@@ -242,7 +242,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("--test_timeout=120,300,600,1200", invocation_flags)
 
     @patch("pipeline.stages.bazel.BazelCmd")
-    def test_unit_test_stage_postsubmit_runs_coverage_on_linux_and_macos_release(
+    def test_unit_test_stage_postsubmit_runs_coverage_on_native_release(
         self, mock_bazel_cmd_cls
     ):
         mock_bzl = MagicMock()
@@ -258,6 +258,9 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("@goldfish//...", targets)
         self.assertIn("@goldfish//emulator:external_unit_tests", targets)
         self.assertIn("@gfxstream//:gfxstream_unit_tests", targets)
+        self.assertNotIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test", targets
+        )
         invocation_flags = mock_bzl.coverage.call_args[1]["invocation_flags"]
         self.assertIn("--nocache_test_results", invocation_flags)
         self.assertIn("--test_tag_filters=-tidy-test", invocation_flags)
@@ -274,15 +277,16 @@ class PipelineTest(unittest.TestCase):
         mac_targets = mock_bzl.coverage.call_args[0][0]
         self.assertIn("@goldfish//...", mac_targets)
         self.assertIn("@goldfish//emulator:external_unit_tests", mac_targets)
-        self.assertNotIn("@gfxstream//:gfxstream_unit_tests", mac_targets)
+        self.assertIn("@gfxstream//:gfxstream_unit_tests", mac_targets)
 
-        # Debug or Windows postsubmits fall back to bazel test
+        # Debug postsubmits fall back to bazel test
         self.mock_env.is_release = False
         mock_bzl.coverage.reset_mock()
         stage.execute(self.ctx)
         mock_bzl.test.assert_called_once()
         mock_bzl.coverage.assert_not_called()
 
+        # Native Windows x64 release postsubmit also runs under bazel coverage
         self.mock_env.is_release = True
         self.mock_env.is_macos.return_value = False
         self.mock_env.is_windows.return_value = True
@@ -290,8 +294,28 @@ class PipelineTest(unittest.TestCase):
         mock_bzl.test.reset_mock()
         mock_bzl.coverage.reset_mock()
         stage.execute(self.ctx)
+        mock_bzl.coverage.assert_called_once()
+        mock_bzl.test.assert_not_called()
+        win_targets = mock_bzl.coverage.call_args[0][0]
+        self.assertIn("@goldfish//...", win_targets)
+        self.assertIn("-@goldfish//emulator:external_unit_tests", win_targets)
+        self.assertNotIn("@gfxstream//:gfxstream_unit_tests", win_targets)
+        self.assertIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test",
+            win_targets,
+        )
+
+        # Windows presubmits keep bazel test, including the coverage-only skips
+        self.mock_env.is_presubmit = True
+        mock_bzl.test.reset_mock()
+        mock_bzl.coverage.reset_mock()
+        stage.execute(self.ctx)
         mock_bzl.test.assert_called_once()
         mock_bzl.coverage.assert_not_called()
+        self.assertNotIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test",
+            mock_bzl.test.call_args[0][0],
+        )
 
     @patch("pipeline.stages.bazel.BazelCmd")
     def test_unit_test_stage_with_clang_tidy_changes_and_on_failure(
