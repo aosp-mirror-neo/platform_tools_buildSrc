@@ -208,7 +208,7 @@ class BuildEnvironmentTest(unittest.TestCase):
         self.assertNotIn("timeout_secret_gemini_key", str(ctx.exception))
         self.assertIn("--test_env=GEMINI_API_KEY=******", str(ctx.exception))
 
-    def test_bazel_cmd_test_failure_redacts_gemini_api_key(self):
+    def test_bazel_cmd_test_keeps_gemini_api_key_off_the_command_line(self):
         from engine import bazel
 
         args = argparse.Namespace(
@@ -226,8 +226,43 @@ class BuildEnvironmentTest(unittest.TestCase):
         with self.assertRaises(build_environment.CommandFailedException) as ctx:
             bzl.test(["@goldfish//..."])
 
+        cmd_called = env.run.call_args[0][0]
+        self.assertIn("--test_env=GEMINI_API_KEY", cmd_called)
+        self.assertNotIn("bazel_test_secret_key_xyz", " ".join(cmd_called))
+        self.assertEqual(
+            env.run.call_args.kwargs["env"],
+            {"GEMINI_API_KEY": "bazel_test_secret_key_xyz"},
+        )
         self.assertNotIn("bazel_test_secret_key_xyz", str(ctx.exception))
-        self.assertIn("--test_env=GEMINI_API_KEY=******", str(ctx.exception))
+
+    @patch("host.build_environment.asyncio.create_subprocess_exec")
+    def test_bazel_cmd_test_env_overrides_ambient_empty_gemini_api_key(
+        self, mock_create_proc
+    ):
+        from engine import bazel
+        from services.log_handler import clear_registered_secrets
+
+        self.addCleanup(clear_registered_secrets)
+        mock_proc = MagicMock()
+        mock_proc.returncode = 0
+        mock_proc.wait = AsyncMock(return_value=0)
+        mock_proc.stdout.readline = AsyncMock(return_value=b"")
+        mock_proc.stderr.readline = AsyncMock(return_value=b"")
+        mock_create_proc.return_value = mock_proc
+
+        args = argparse.Namespace(
+            dist="/tmp/dist", build_id="P123", target="linux_x64", config=[]
+        )
+        env = build_environment.BuildEnvironment(
+            args, env={"GEMINI_API_KEY": "", "AMBIENT_VAR": "kept"}
+        )
+        env.gemini_api_key = "secret_manager_gemini_key"
+
+        bazel.BazelCmd(env).test(["@goldfish//..."])
+
+        run_env = mock_create_proc.call_args.kwargs["env"]
+        self.assertEqual(run_env["GEMINI_API_KEY"], "secret_manager_gemini_key")
+        self.assertEqual(run_env["AMBIENT_VAR"], "kept")
 
     def test_bazel_cmd_coverage_invokes_coverage_verb_and_redacts_secrets(self):
         from engine import bazel
@@ -249,8 +284,21 @@ class BuildEnvironmentTest(unittest.TestCase):
 
         cmd_called = env.run.call_args[0][0]
         self.assertIn("coverage", cmd_called)
+        self.assertIn("--test_env=GEMINI_API_KEY", cmd_called)
+        self.assertNotIn("bazel_coverage_secret_key_xyz", " ".join(cmd_called))
         self.assertNotIn("bazel_coverage_secret_key_xyz", str(ctx.exception))
-        self.assertIn("--test_env=GEMINI_API_KEY=******", str(ctx.exception))
+
+    def test_build_environment_registers_secret_env_vars(self):
+        from services.log_handler import clear_registered_secrets, redact_secrets
+
+        self.addCleanup(clear_registered_secrets)
+        args = argparse.Namespace(dist="/tmp/dist", build_id="P100", config=[])
+        build_environment.BuildEnvironment(
+            args, env={"BREAKPAD_SYMBOL_SERVER_KEY": "breakpad_env_secret_789"}
+        )
+        self.assertEqual(
+            redact_secrets("value: breakpad_env_secret_789"), "value: ******"
+        )
 
     def test_global_logger_redacts_registered_secrets_and_patterns(self):
         from services.log_handler import register_secret

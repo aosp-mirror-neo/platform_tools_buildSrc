@@ -17,7 +17,6 @@
 import argparse
 import logging
 import platform
-import shutil
 import sys
 from pathlib import Path, PurePath
 
@@ -27,7 +26,7 @@ from engine import bazel
 from gemini.explainer import GeminiExplainer
 from host import build_environment
 from pipeline import Pipeline
-from pipeline.context import BuildContext, copy_all, safe_copy_file
+from pipeline.context import BuildContext
 from pipeline.stages import (
     AospStage,
     EtsIntegrationStage,
@@ -55,80 +54,6 @@ _BUILDBOT_TMPDIR_PREFIX = "tmp"
 # Replaces _BUILDBOT_TMPDIR_PREFIX in the name of the Windows output base. It must
 # not start with "__": the buildbot's tmp cleanup skips those entries.
 _WINDOWS_OUTPUT_BASE_PREFIX = "b"
-
-
-def copy_bazel_logs(bzl: bazel.BazelCmd, logs_dir: Path):
-    """Copies Bazel server logs, worker logs, and testlogs into logs_dir."""
-    try:
-        logs_dir_bazel = logs_dir / "bazel"
-        logs_dir_bazel.mkdir(parents=True, exist_ok=True)
-        output_base = Path(bzl.info["output_base"])
-
-        logs = [
-            Path(bzl.info["server_log"]),
-            output_base / "server" / "jvm.out",
-        ]
-        if (output_base / "bazel-workers").is_dir():
-            logs.extend((output_base / "bazel-workers").glob("*.log"))
-
-        copy_all(logs, logs_dir_bazel, not_found_ok=True)
-
-        testlogs_dirs: list[Path] = []
-        if "bazel-testlogs" in bzl.info:
-            primary_testlogs = Path(bzl.info["bazel-testlogs"])
-            if primary_testlogs.is_dir():
-                testlogs_dirs.append(primary_testlogs)
-
-        if "output_path" in bzl.info:
-            output_path = Path(bzl.info["output_path"])
-            if output_path.is_dir():
-                for candidate in sorted(output_path.glob("*/testlogs")):
-                    if candidate.is_dir() and candidate not in testlogs_dirs:
-                        testlogs_dirs.append(candidate)
-                coverage_report = output_path / "_coverage" / "_coverage_report.dat"
-                if coverage_report.is_file():
-                    dist_dir = logs_dir.parent
-                    dist_dir.mkdir(parents=True, exist_ok=True)
-                    dest_report = safe_copy_file(
-                        coverage_report,
-                        dist_dir / "coverage_report.dat",
-                    )
-                    logger.info(
-                        "Copied combined coverage report '%s' to '%s'",
-                        coverage_report,
-                        dest_report,
-                    )
-
-        if testlogs_dirs:
-            testlogs_dest = logs_dir / "testlogs"
-            testlogs_dest.mkdir(parents=True, exist_ok=True)
-            copied_testlogs = 0
-            for testlogs_dir in testlogs_dirs:
-                for ext in ("*.log", "*.xml", "coverage.dat"):
-                    for f in testlogs_dir.rglob(ext):
-                        rel = f.relative_to(testlogs_dir)
-                        dest = testlogs_dest / rel
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        try:
-                            safe_copy_file(f, dest)
-                            copied_testlogs += 1
-                        except FileNotFoundError:
-                            continue
-                        except (OSError, shutil.Error) as file_err:
-                            logger.warning(
-                                "Failed to copy testlog %s to %s: %s",
-                                f,
-                                dest,
-                                file_err,
-                            )
-            if copied_testlogs > 0:
-                logger.info(
-                    "Copied %d test log/XML/coverage file(s) to '%s'",
-                    copied_testlogs,
-                    testlogs_dest,
-                )
-    except (OSError, shutil.Error, KeyError) as e:
-        logger.warning("Failed to copy bazel logs: %s", e)
 
 
 def get_common_build_flags(

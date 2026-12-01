@@ -26,14 +26,28 @@ _REGISTERED_SECRETS: set[str] = set()
 _MIN_SECRET_LENGTH = 4
 _MASK = "******"
 
-_ENV_KEY_PATTERN = re.compile(
-    r"((?:GEMINI_API_KEY|EMULATOR_SYMBOL_SERVER_KEY)=)[^\s'\"&]+"
+# Environment variables that hold API keys. Their values are registered as
+# secrets, and NAME=value is masked even if the value was never registered.
+SECRET_ENV_VARS = (
+    "BREAKPAD_SYMBOL_SERVER_KEY",
+    "EMULATOR_SYMBOL_SERVER_KEY",
+    "GEMINI_API_KEY",
 )
-_URL_KEY_PATTERN = re.compile(r"([?&]key=)[^&\s'\"]+")
-_BEARER_PATTERN = re.compile(r"(Bearer\s+)[^\s'\"]+", re.IGNORECASE)
+
+# A masked value ends at whitespace, quotes, "&", Java collection delimiters
+# (Bazel's java.log prints its arguments and client env as Java lists) and XML
+# markup (test.xml), so the text around it keeps its structure. The NAME= and
+# sym_upload -k prefixes may end in an opening quote, so quoted values are
+# masked too.
+_VALUE = r"[^\s'\"&,<>\[\](){}]+"
+_ENV_KEY_PATTERN = re.compile(
+    r"((?:" + "|".join(SECRET_ENV_VARS) + r")=['\"]?)" + _VALUE
+)
+_URL_KEY_PATTERN = re.compile(r"([?&]key=)" + _VALUE)
+_BEARER_PATTERN = re.compile(r"(Bearer\s+)" + _VALUE, re.IGNORECASE)
 _GOOGLE_API_KEY_PATTERN = re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")
 _SYM_UPLOAD_FLAG_PATTERN = re.compile(
-    r"((?:sym_upload|sym-upload-v2)\b[^\n]*?\s-k\s+)(?!\*{6})\S+"
+    r"((?:sym_upload|sym-upload-v2)\b[^\n]*?\s-k\s+['\"]?)(?!\*{6})" + _VALUE
 )
 
 _LOG_RECORD_REDACTOR_INSTALLED = False

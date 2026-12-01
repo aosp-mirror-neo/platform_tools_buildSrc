@@ -65,6 +65,7 @@ The codebase is organized into four modular, cohesive subpackages under
   - [`log_handler.py`](services/log_handler.py): Console logging and secret
     masking.
   - [`change_info_test.py`](services/change_info_test.py),
+    [`log_handler_test.py`](services/log_handler_test.py),
     [`sym_upload_test.py`](services/sym_upload_test.py): Co-located unit tests.
 - **[`gemini/`](gemini/)**: Gemini AI build failure explainer and credentials.
   - [`auth.py`](gemini/auth.py): Authenticator resolving API keys via
@@ -177,7 +178,8 @@ bot log.
 
 ### Bazel Log Extraction
 
-On build completion or failure, [`copy_bazel_logs()`](build.py) extracts:
+On build completion or failure,
+[`BuildContext.copy_bazel_logs()`](pipeline/context.py) extracts:
 
 - Bazel server logs (`server_log`, `jvm.out`, worker logs) into
   `<dist>/logs/bazel/`.

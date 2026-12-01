@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from xml.etree import ElementTree
 
 _SERVERS_DIR = Path(__file__).resolve().parent.parent
 if str(_SERVERS_DIR) not in sys.path:
@@ -29,6 +30,7 @@ from pipeline import stages
 from pipeline.context import BuildContext, copy_all, safe_copy_file
 from pipeline.pipeline import Pipeline
 from pipeline.stage import Stage
+from services.log_handler import clear_registered_secrets, register_secret
 
 
 class DummyStage(Stage):
@@ -945,6 +947,88 @@ class ContextCopyTest(unittest.TestCase):
         )
         self.assertTrue(dest_per_test_cov.is_file())
         self.assertIn("SF:emulator/libs/ini_file/ini_file.cc", dest_per_test_cov.read_text())
+
+    def test_copy_bazel_logs_masks_secrets_in_server_and_worker_logs(self):
+        self.addCleanup(clear_registered_secrets)
+        register_secret("registered_symbol_key_1")
+        mock_env = MagicMock()
+        mock_env.dist_dir = self.test_dir / "dist"
+        args = argparse.Namespace(dist=str(mock_env.dist_dir), change_info=None)
+        ctx = BuildContext(args, mock_env)
+
+        output_base = self.test_dir / "output_base"
+        (output_base / "server").mkdir(parents=True)
+        (output_base / "bazel-workers").mkdir()
+        # java.log records each command's args and client env as Java lists.
+        server_log = output_base / "java.log.host.bot.log.java.20261125"
+        server_log.write_bytes(
+            b"Args: [test, --test_env=GEMINI_API_KEY=gemini_value_2, --x]\r\n"
+            b"[--client_env=BREAKPAD_SYMBOL_SERVER_KEY=registered_symbol_key_1, "
+            b"--client_env=HOME=/home/bot]\r\n"
+            b"non-utf8 \xff\n"
+        )
+        (output_base / "server" / "jvm.out").write_text("jvm registered_symbol_key_1\n")
+        (output_base / "bazel-workers" / "worker-1-Javac.log").write_text(
+            "worker registered_symbol_key_1\n"
+        )
+        # A read-only copy from an earlier call is replaced.
+        stale_copy = ctx.bazel_logs_dir / server_log.name
+        stale_copy.write_text("stale")
+        stale_copy.chmod(stat.S_IREAD)
+
+        mock_bzl = MagicMock()
+        mock_bzl.info = {
+            "output_base": str(output_base),
+            "server_log": str(server_log),
+        }
+        ctx.copy_bazel_logs(mock_bzl)
+
+        self.assertEqual(
+            (ctx.bazel_logs_dir / server_log.name).read_bytes(),
+            b"Args: [test, --test_env=GEMINI_API_KEY=******, --x]\r\n"
+            b"[--client_env=BREAKPAD_SYMBOL_SERVER_KEY=******, "
+            b"--client_env=HOME=/home/bot]\r\n"
+            b"non-utf8 \xff\n",
+        )
+        self.assertEqual(
+            (ctx.bazel_logs_dir / "jvm.out").read_text(), "jvm ******\n"
+        )
+        self.assertEqual(
+            (ctx.bazel_logs_dir / "worker-1-Javac.log").read_text(), "worker ******\n"
+        )
+
+    def test_copy_bazel_logs_masks_secrets_in_testlogs(self):
+        self.addCleanup(clear_registered_secrets)
+        register_secret("registered_gemini_key_1")
+        mock_env = MagicMock()
+        mock_env.dist_dir = self.test_dir / "dist"
+        args = argparse.Namespace(dist=str(mock_env.dist_dir), change_info=None)
+        ctx = BuildContext(args, mock_env)
+
+        output_base = self.test_dir / "output_base"
+        output_base.mkdir()
+        testlogs = self.test_dir / "bazel-testlogs"
+        test_dir = testlogs / "pkg" / "env_test"
+        test_dir.mkdir(parents=True)
+        (test_dir / "test.log").write_text("key registered_gemini_key_1\n")
+        (test_dir / "test.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><system-out>'
+            "<![CDATA[GEMINI_API_KEY=unregistered_value_2]]></system-out>"
+            "</testsuites>\n"
+        )
+
+        mock_bzl = MagicMock()
+        mock_bzl.info = {
+            "output_base": str(output_base),
+            "server_log": str(output_base / "java.log"),
+            "bazel-testlogs": str(testlogs),
+        }
+        ctx.copy_bazel_logs(mock_bzl)
+
+        dest_dir = ctx.testlogs_dest_dir / "pkg" / "env_test"
+        self.assertEqual((dest_dir / "test.log").read_text(), "key ******\n")
+        xml_root = ElementTree.parse(dest_dir / "test.xml").getroot()
+        self.assertEqual(xml_root.find("system-out").text, "GEMINI_API_KEY=******")
 
 
 if __name__ == "__main__":
