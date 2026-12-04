@@ -19,7 +19,7 @@ import pathlib
 import platform
 import shutil
 import stat
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +27,25 @@ try:
     from engine import bazel
     from host import build_environment
     from services.change_info import ChangeInfo
+    from services.log_handler import redact_secrets
 except ImportError:
     import bazel
     import build_environment
     from change_info import ChangeInfo
+    from log_handler import redact_secrets
+
+
+def _remove_stale_target(target: pathlib.Path) -> None:
+    """Deletes an existing destination file, even if it is read-only."""
+    if target.is_file() or target.is_symlink():
+        try:
+            target.unlink()
+        except OSError:
+            try:
+                target.chmod(target.stat().st_mode | stat.S_IWUSR)
+                target.unlink()
+            except OSError:
+                pass
 
 
 def safe_copy_file(src: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
@@ -42,15 +57,7 @@ def safe_copy_file(src: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     re-runs or downstream tools do not fail with PermissionError.
     """
     target = dest / src.name if dest.is_dir() else dest
-    if target.is_file() or target.is_symlink():
-        try:
-            target.unlink()
-        except OSError:
-            try:
-                target.chmod(target.stat().st_mode | stat.S_IWUSR)
-                target.unlink()
-            except OSError:
-                pass
+    _remove_stale_target(target)
 
     try:
         result = shutil.copy2(src, dest)
@@ -72,13 +79,35 @@ def safe_copy_file(src: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
     return target_path
 
 
+def copy_redacted_file(src: pathlib.Path, dest: pathlib.Path) -> pathlib.Path:
+    """Copies a text file to dest with secrets masked by redact_secrets().
+
+    Bazel's server log records the arguments and client environment of every
+    command, so it holds any key passed with --test_env or to `bazel run`.
+    """
+    target = dest / src.name if dest.is_dir() else dest
+    _remove_stale_target(target)
+    with (
+        open(src, encoding="utf-8", errors="surrogateescape", newline="") as fin,
+        open(
+            target, "w", encoding="utf-8", errors="surrogateescape", newline=""
+        ) as fout,
+    ):
+        for line in fin:
+            fout.write(redact_secrets(line))
+    return target
+
+
 def copy_all(
-    srcs: Iterable[pathlib.Path], dest: pathlib.Path, not_found_ok: bool = False
+    srcs: Iterable[pathlib.Path],
+    dest: pathlib.Path,
+    not_found_ok: bool = False,
+    copy_file: Callable[[pathlib.Path, pathlib.Path], pathlib.Path] = safe_copy_file,
 ):
-    """Copies all source files to the destination directory."""
+    """Copies all source files to the destination directory with copy_file."""
     for f in srcs:
         try:
-            f_dest = safe_copy_file(f, dest)
+            f_dest = copy_file(f, dest)
             logger.info("Copied '%s' to '%s'", f, f_dest)
         except FileNotFoundError:
             if not_found_ok:
@@ -179,7 +208,12 @@ class BuildContext:
             if worker_dir.is_dir():
                 logs.extend(worker_dir.glob("*.log"))
 
-            copy_all(logs, self.bazel_logs_dir, not_found_ok=True)
+            copy_all(
+                logs,
+                self.bazel_logs_dir,
+                not_found_ok=True,
+                copy_file=copy_redacted_file,
+            )
 
             testlogs_dirs: list[pathlib.Path] = []
             if "bazel-testlogs" in target_bzl.info:
@@ -212,13 +246,19 @@ class BuildContext:
                 self.testlogs_dest_dir.mkdir(parents=True, exist_ok=True)
                 copied_testlogs = 0
                 for testlogs_dir in testlogs_dirs:
-                    for ext in ("*.log", "*.xml", "coverage.dat"):
+                    # Tests get GEMINI_API_KEY in their environment, so mask
+                    # their logs too.
+                    for ext, copy_file in (
+                        ("*.log", copy_redacted_file),
+                        ("*.xml", copy_redacted_file),
+                        ("coverage.dat", safe_copy_file),
+                    ):
                         for f in testlogs_dir.rglob(ext):
                             rel = f.relative_to(testlogs_dir)
                             dest = self.testlogs_dest_dir / rel
                             dest.parent.mkdir(parents=True, exist_ok=True)
                             try:
-                                safe_copy_file(f, dest)
+                                copy_file(f, dest)
                                 copied_testlogs += 1
                             except FileNotFoundError:
                                 continue

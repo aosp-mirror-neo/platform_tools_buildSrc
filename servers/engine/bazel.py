@@ -317,14 +317,20 @@ class BazelCmd:
         timeout: float | None = 3600,
     ) -> subprocess.CompletedProcess:
         flags = list(invocation_flags)
+        env = None
         gemini_key = getattr(self._env, "gemini_api_key", None)
         if isinstance(gemini_key, str) and gemini_key:
             register_secret(gemini_key)
-            flags.append(f"--test_env=GEMINI_API_KEY={gemini_key}")
+            # By name only: Bazel reads the value from the client environment,
+            # which the build event stream carries only as hidden --client_env
+            # options. Sponge drops those, unlike --test_env=NAME=value.
+            flags.append("--test_env=GEMINI_API_KEY")
+            env = {"GEMINI_API_KEY": gemini_key}
         cmd = self._build_cmd(verb, targets, flags, allow_analysis_cache_discard)
         result = self._env.run(
             cmd,
             capture_output=self._capture_output,
+            env=env,
             throw_on_failure=False,
             timeout=timeout,
         )
@@ -466,6 +472,7 @@ class BazelCmd:
         params: Iterable[str] = (),
         allow_analysis_cache_discard: bool = False,
         timeout: float | None = 3600,
+        env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess:
         """Runs ``bazel run`` and returns the result..
 
@@ -476,6 +483,9 @@ class BazelCmd:
                 cache is being discarded.
             timeout: Timeout for the entire process.
             params: The set of params to pass to the target.
+            env: Extra environment variables for the Bazel client. ``bazel run``
+                passes them on to the target, so secrets can stay off the
+                command line.
 
         Returns:
             A ``subprocess.CompletedProcess`` object. When capture_output == False,
@@ -488,6 +498,7 @@ class BazelCmd:
         result = self._env.run(
             cmd,
             capture_output=self._capture_output,
+            env=env,
             throw_on_failure=True,
             timeout=timeout,
         )
