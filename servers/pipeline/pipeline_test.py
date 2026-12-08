@@ -19,6 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from xml.etree import ElementTree
 
 _SERVERS_DIR = Path(__file__).resolve().parent.parent
 if str(_SERVERS_DIR) not in sys.path:
@@ -29,6 +30,7 @@ from pipeline import stages
 from pipeline.context import BuildContext, copy_all, safe_copy_file
 from pipeline.pipeline import Pipeline
 from pipeline.stage import Stage
+from services.log_handler import clear_registered_secrets, register_secret
 
 
 class DummyStage(Stage):
@@ -227,6 +229,7 @@ class PipelineTest(unittest.TestCase):
         targets = mock_bzl.test.call_args[0][0]
         self.assertIn("@goldfish//...", targets)
         self.assertIn("-@goldfish//:clang_tidy_report", targets)
+        self.assertIn("@breakpad//symbol_tools/...", targets)
         self.assertIn("@gfxstream//:gfxstream_unit_tests", targets)
 
         # Presubmit has no --config=lto, so --features must not be mutated (avoiding analysis cache discard)
@@ -241,7 +244,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("--test_timeout=120,300,600,1200", invocation_flags)
 
     @patch("pipeline.stages.bazel.BazelCmd")
-    def test_unit_test_stage_postsubmit_runs_coverage_on_linux_and_macos_release(
+    def test_unit_test_stage_postsubmit_runs_coverage_on_native_release(
         self, mock_bazel_cmd_cls
     ):
         mock_bzl = MagicMock()
@@ -257,6 +260,9 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("@goldfish//...", targets)
         self.assertIn("@goldfish//emulator:external_unit_tests", targets)
         self.assertIn("@gfxstream//:gfxstream_unit_tests", targets)
+        self.assertNotIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test", targets
+        )
         invocation_flags = mock_bzl.coverage.call_args[1]["invocation_flags"]
         self.assertIn("--nocache_test_results", invocation_flags)
         self.assertIn("--test_tag_filters=-tidy-test", invocation_flags)
@@ -273,15 +279,16 @@ class PipelineTest(unittest.TestCase):
         mac_targets = mock_bzl.coverage.call_args[0][0]
         self.assertIn("@goldfish//...", mac_targets)
         self.assertIn("@goldfish//emulator:external_unit_tests", mac_targets)
-        self.assertNotIn("@gfxstream//:gfxstream_unit_tests", mac_targets)
+        self.assertIn("@gfxstream//:gfxstream_unit_tests", mac_targets)
 
-        # Debug or Windows postsubmits fall back to bazel test
+        # Debug postsubmits fall back to bazel test
         self.mock_env.is_release = False
         mock_bzl.coverage.reset_mock()
         stage.execute(self.ctx)
         mock_bzl.test.assert_called_once()
         mock_bzl.coverage.assert_not_called()
 
+        # Native Windows x64 release postsubmit also runs under bazel coverage
         self.mock_env.is_release = True
         self.mock_env.is_macos.return_value = False
         self.mock_env.is_windows.return_value = True
@@ -289,8 +296,28 @@ class PipelineTest(unittest.TestCase):
         mock_bzl.test.reset_mock()
         mock_bzl.coverage.reset_mock()
         stage.execute(self.ctx)
+        mock_bzl.coverage.assert_called_once()
+        mock_bzl.test.assert_not_called()
+        win_targets = mock_bzl.coverage.call_args[0][0]
+        self.assertIn("@goldfish//...", win_targets)
+        self.assertIn("-@goldfish//emulator:external_unit_tests", win_targets)
+        self.assertNotIn("@gfxstream//:gfxstream_unit_tests", win_targets)
+        self.assertIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test",
+            win_targets,
+        )
+
+        # Windows presubmits keep bazel test, including the coverage-only skips
+        self.mock_env.is_presubmit = True
+        mock_bzl.test.reset_mock()
+        mock_bzl.coverage.reset_mock()
+        stage.execute(self.ctx)
         mock_bzl.test.assert_called_once()
         mock_bzl.coverage.assert_not_called()
+        self.assertNotIn(
+            "-@goldfish//emulator/libs/async:libuv_signal_handlers_test",
+            mock_bzl.test.call_args[0][0],
+        )
 
     @patch("pipeline.stages.bazel.BazelCmd")
     def test_unit_test_stage_with_clang_tidy_changes_and_on_failure(
@@ -436,6 +463,7 @@ class PipelineTest(unittest.TestCase):
         unit_stage.execute(self.ctx)
         win_cross_targets = mock_bzl.build.call_args[0][0]
         self.assertIn("-@goldfish//emulator/crashreport/...", win_cross_targets)
+        self.assertIn("-@breakpad//symbol_tools/...", win_cross_targets)
         self.assertNotIn(
             "-@goldfish//emulator/videobridge/java/...", win_cross_targets
         )
@@ -489,7 +517,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -504,7 +532,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIn(
             "@goldfish//emulator:package_goldfish_native_symbols", built_targets
         )
-        self.assertIn("@breakpad//:sym_upload", built_targets)
+        self.assertIn("@breakpad//symbol_tools:upload_symbols", built_targets)
         invocation_flags = mock_bzl.build.call_args[1]["invocation_flags"]
         self.assertTrue(any("symbols.profile.gz" in f for f in invocation_flags))
 
@@ -539,7 +567,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -579,7 +607,7 @@ class PipelineTest(unittest.TestCase):
         ]
         mock_bzl.query_artifacts.return_value = symbol_artifacts
 
-        mock_uploader_cls.SYM_UPLOAD_TARGET = "@breakpad//:sym_upload"
+        mock_uploader_cls.UPLOAD_TOOL_TARGET = "@breakpad//symbol_tools:upload_symbols"
         mock_uploader = MagicMock()
         mock_uploader_cls.return_value = mock_uploader
 
@@ -595,7 +623,7 @@ class PipelineTest(unittest.TestCase):
                 "@goldfish//emulator:package_goldfish_native_symbols",
             ],
         )
-        self.assertNotIn("@breakpad//:sym_upload", built_targets)
+        self.assertNotIn("@breakpad//symbol_tools:upload_symbols", built_targets)
         mock_uploader_cls.assert_called_once_with(self.mock_env, mock_bzl)
         mock_uploader.upload_from_zip.assert_called_once_with(
             Path("C:/out/symbols.zip"),
@@ -919,6 +947,88 @@ class ContextCopyTest(unittest.TestCase):
         )
         self.assertTrue(dest_per_test_cov.is_file())
         self.assertIn("SF:emulator/libs/ini_file/ini_file.cc", dest_per_test_cov.read_text())
+
+    def test_copy_bazel_logs_masks_secrets_in_server_and_worker_logs(self):
+        self.addCleanup(clear_registered_secrets)
+        register_secret("registered_symbol_key_1")
+        mock_env = MagicMock()
+        mock_env.dist_dir = self.test_dir / "dist"
+        args = argparse.Namespace(dist=str(mock_env.dist_dir), change_info=None)
+        ctx = BuildContext(args, mock_env)
+
+        output_base = self.test_dir / "output_base"
+        (output_base / "server").mkdir(parents=True)
+        (output_base / "bazel-workers").mkdir()
+        # java.log records each command's args and client env as Java lists.
+        server_log = output_base / "java.log.host.bot.log.java.20261125"
+        server_log.write_bytes(
+            b"Args: [test, --test_env=GEMINI_API_KEY=gemini_value_2, --x]\r\n"
+            b"[--client_env=BREAKPAD_SYMBOL_SERVER_KEY=registered_symbol_key_1, "
+            b"--client_env=HOME=/home/bot]\r\n"
+            b"non-utf8 \xff\n"
+        )
+        (output_base / "server" / "jvm.out").write_text("jvm registered_symbol_key_1\n")
+        (output_base / "bazel-workers" / "worker-1-Javac.log").write_text(
+            "worker registered_symbol_key_1\n"
+        )
+        # A read-only copy from an earlier call is replaced.
+        stale_copy = ctx.bazel_logs_dir / server_log.name
+        stale_copy.write_text("stale")
+        stale_copy.chmod(stat.S_IREAD)
+
+        mock_bzl = MagicMock()
+        mock_bzl.info = {
+            "output_base": str(output_base),
+            "server_log": str(server_log),
+        }
+        ctx.copy_bazel_logs(mock_bzl)
+
+        self.assertEqual(
+            (ctx.bazel_logs_dir / server_log.name).read_bytes(),
+            b"Args: [test, --test_env=GEMINI_API_KEY=******, --x]\r\n"
+            b"[--client_env=BREAKPAD_SYMBOL_SERVER_KEY=******, "
+            b"--client_env=HOME=/home/bot]\r\n"
+            b"non-utf8 \xff\n",
+        )
+        self.assertEqual(
+            (ctx.bazel_logs_dir / "jvm.out").read_text(), "jvm ******\n"
+        )
+        self.assertEqual(
+            (ctx.bazel_logs_dir / "worker-1-Javac.log").read_text(), "worker ******\n"
+        )
+
+    def test_copy_bazel_logs_masks_secrets_in_testlogs(self):
+        self.addCleanup(clear_registered_secrets)
+        register_secret("registered_gemini_key_1")
+        mock_env = MagicMock()
+        mock_env.dist_dir = self.test_dir / "dist"
+        args = argparse.Namespace(dist=str(mock_env.dist_dir), change_info=None)
+        ctx = BuildContext(args, mock_env)
+
+        output_base = self.test_dir / "output_base"
+        output_base.mkdir()
+        testlogs = self.test_dir / "bazel-testlogs"
+        test_dir = testlogs / "pkg" / "env_test"
+        test_dir.mkdir(parents=True)
+        (test_dir / "test.log").write_text("key registered_gemini_key_1\n")
+        (test_dir / "test.xml").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites><system-out>'
+            "<![CDATA[GEMINI_API_KEY=unregistered_value_2]]></system-out>"
+            "</testsuites>\n"
+        )
+
+        mock_bzl = MagicMock()
+        mock_bzl.info = {
+            "output_base": str(output_base),
+            "server_log": str(output_base / "java.log"),
+            "bazel-testlogs": str(testlogs),
+        }
+        ctx.copy_bazel_logs(mock_bzl)
+
+        dest_dir = ctx.testlogs_dest_dir / "pkg" / "env_test"
+        self.assertEqual((dest_dir / "test.log").read_text(), "key ******\n")
+        xml_root = ElementTree.parse(dest_dir / "test.xml").getroot()
+        self.assertEqual(xml_root.find("system-out").text, "GEMINI_API_KEY=******")
 
 
 if __name__ == "__main__":

@@ -12,11 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -27,250 +25,100 @@ if str(_SERVERS_DIR) not in sys.path:
 from host import build_environment
 from services.sym_upload import Symuploader
 
+PROD = "https://prod-crashsymbolcollector-pa.googleapis.com"
+STAGING = "https://staging-crashsymbolcollector-pa.googleapis.com"
+TOOL = "@breakpad//symbol_tools:upload_symbols"
+
 
 class SymUploadTest(unittest.TestCase):
 
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.sym_upload_bin = Path(self.temp_dir.name) / "sym_upload"
-        self.sym_upload_bin.write_text("#!/bin/sh\n")
+        self.zip = Path(self.temp_dir.name) / "测试_🚀_é" / "symbols.zip"
+        self.zip.parent.mkdir()
+        self.zip.write_bytes(b"PK\x05\x06" + b"\0" * 18)
 
         self.mock_env = MagicMock(spec=build_environment.BuildEnvironment)
-        self.mock_env.crashpad_server = (
-            "https://prod-crashsymbolcollector-pa.googleapis.com"
-        )
+        self.mock_env.crashpad_server = PROD
         self.mock_env.crashpad_symbol_server_key = "test_key_123"
-        self.mock_env.is_windows.return_value = False
+        self.mock_env.is_cross_compile.return_value = False
 
         self.mock_bzl = MagicMock()
-        self.mock_bzl.query_artifacts.return_value = [self.sym_upload_bin]
         self.uploader = Symuploader(self.mock_env, self.mock_bzl)
 
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_upload_artifact_linux(self):
-        self.mock_env.is_windows.return_value = False
-        sym_file = Path("/tmp/emulator.sym")
+    def run_params(self, bzl=None):
+        bzl = bzl or self.mock_bzl
+        bzl.run.assert_called_once()
+        args, kwargs = bzl.run.call_args
+        self.assertEqual(args, (TOOL,))
+        return kwargs
 
-        self.uploader.upload_artifact(sym_file)
+    def test_upload_from_zip_runs_breakpad_tool_with_all_servers(self):
+        self.uploader.upload_from_zip(self.zip, servers=[PROD, STAGING])
 
-        self.mock_bzl.query_artifacts.assert_called_once_with(
-            ["@breakpad//:sym_upload"]
-        )
-        self.mock_bzl.build.assert_not_called()
-        self.mock_bzl.run.assert_not_called()
-        self.mock_env.run.assert_called_once_with(
+        kwargs = self.run_params()
+        self.assertEqual(
+            kwargs["params"],
             [
-                str(self.sym_upload_bin),
-                "-p",
-                "sym-upload-v2",
-                "-k",
-                "test_key_123",
-                str(sym_file),
-                "https://prod-crashsymbolcollector-pa.googleapis.com",
-            ]
+                f"--server={PROD}",
+                f"--server={STAGING}",
+                "--key-env=BREAKPAD_SYMBOL_SERVER_KEY",
+                "--jobs=16",
+                str(self.zip.resolve()),
+            ],
+        )
+        self.assertTrue(kwargs["allow_analysis_cache_discard"])
+
+    def test_key_is_passed_in_environment_not_on_command_line(self):
+        self.uploader.upload_from_zip(self.zip)
+
+        kwargs = self.run_params()
+        self.assertEqual(
+            kwargs["env"], {"BREAKPAD_SYMBOL_SERVER_KEY": "test_key_123"}
+        )
+        self.assertFalse(any("test_key_123" in p for p in kwargs["params"]))
+
+    def test_default_server_is_crashpad_server(self):
+        self.uploader.upload_from_zip(self.zip)
+
+        self.assertIn(f"--server={PROD}", self.run_params()["params"])
+
+    def test_ignore_failures_is_forwarded(self):
+        self.uploader.upload_from_zip(self.zip, ignore_failures=True)
+
+        self.assertIn("--ignore-failures", self.run_params()["params"])
+
+    def test_failures_are_not_ignored_by_default(self):
+        self.uploader.upload_from_zip(self.zip)
+
+        self.assertNotIn("--ignore-failures", self.run_params()["params"])
+
+    def test_tool_failure_propagates(self):
+        self.mock_bzl.run.side_effect = build_environment.CommandFailedException(
+            "bazel run failed", MagicMock(returncode=1)
         )
 
-    def test_upload_artifact_windows(self):
-        self.mock_env.is_windows.return_value = True
-        sym_file = Path("C:/tmp/emulator.pdb.sym")
-
-        self.uploader.upload_artifact(sym_file, server="https://staging.googleapis.com")
-
-        self.mock_bzl.run.assert_not_called()
-        self.mock_env.run.assert_called_once_with(
-            [
-                str(self.sym_upload_bin),
-                "-p",
-                str(sym_file),
-                "https://staging.googleapis.com",
-                "test_key_123",
-            ]
-        )
-
-    def test_upload_artifact_builds_sym_upload_if_missing_on_disk(self):
-        missing_bin = Path(self.temp_dir.name) / "unbuilt_sym_upload"
-        self.mock_bzl.query_artifacts.return_value = [missing_bin]
-        sym_file = Path("/tmp/emulator.sym")
-
-        self.uploader.upload_artifact(sym_file)
-
-        self.mock_bzl.query_artifacts.assert_called_once_with(
-            ["@breakpad//:sym_upload"]
-        )
-        self.mock_bzl.build.assert_called_once_with(["@breakpad//:sym_upload"])
-        self.mock_env.run.assert_called_once()
-
-    def test_upload_artifact_caches_sym_upload_binary_across_calls(self):
-        sym1 = Path("/tmp/sym1.sym")
-        sym2 = Path("/tmp/sym2.sym")
-
-        self.uploader.upload_artifact(sym1)
-        self.uploader.upload_artifact(sym2)
-
-        self.mock_bzl.query_artifacts.assert_called_once_with(
-            ["@breakpad//:sym_upload"]
-        )
-        self.assertEqual(self.mock_env.run.call_count, 2)
-
-    def test_upload_artifact_exit_code_2_ignored(self):
-        # Exit code 2 means "symbols already present on server", should be silently accepted.
-        failed_proc = subprocess.CompletedProcess(args=[], returncode=2)
-        self.mock_env.run.side_effect = build_environment.CommandFailedException(
-            "Already present", failed_proc
-        )
-
-        sym_file = Path("/tmp/emulator.sym")
-        # Should not raise exception
-        self.uploader.upload_artifact(sym_file)
-
-    def test_upload_artifact_other_failure_raises(self):
-        failed_proc = subprocess.CompletedProcess(args=[], returncode=1)
-        self.mock_env.run.side_effect = build_environment.CommandFailedException(
-            "Network error", failed_proc
-        )
-
-        sym_file = Path("/tmp/emulator.sym")
         with self.assertRaises(build_environment.CommandFailedException):
-            self.uploader.upload_artifact(sym_file)
-
-    def test_upload_artifacts_queries_targets_and_uploads_in_parallel(self):
-        sym1 = Path("/out/sym1.sym")
-        sym2 = Path("/out/sym2.sym")
-        self.mock_bzl.query_artifacts.side_effect = [
-            [sym1, sym2],
-            [self.sym_upload_bin],
-        ]
-
-        self.uploader.upload_artifacts(["@goldfish//emulator:package_goldfish_symbols"])
-
-        self.assertEqual(self.mock_bzl.query_artifacts.call_count, 2)
-        self.mock_bzl.query_artifacts.assert_any_call(
-            ["@goldfish//emulator:package_goldfish_symbols"]
-        )
-        self.mock_bzl.query_artifacts.assert_any_call(["@breakpad//:sym_upload"])
-        self.assertEqual(self.mock_env.run.call_count, 2)
-
-    def test_upload_from_zip_extracts_only_symbols_and_uploads(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_path = Path(tmpdir) / "symbols.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("emulator.sym", "MODULE Linux x86_64...")
-                zf.writestr("ignored.txt", "Some text file")
-                zf.writestr("emulator.exe", "MZ...")
-                zf.writestr("rutabaga_ffi.dll", "MZ...")
-                zf.writestr("sub/libOpenglRender.so.sym", "MODULE Linux...")
-
-            self.uploader.upload_from_zip(zip_path)
-
-            # Exactly 2 .sym files should be uploaded, ignoring .txt, .exe, and .dll
-            self.assertEqual(self.mock_env.run.call_count, 2)
-            self.mock_bzl.run.assert_not_called()
-
-    def test_upload_from_zip_multiple_servers_single_pass(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_path = Path(tmpdir) / "symbols.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("emulator.sym", "MODULE Linux x86_64...")
-                zf.writestr("sub/libOpenglRender.so.sym", "MODULE Linux...")
-
-            servers = [
-                "https://prod-crashsymbolcollector-pa.googleapis.com",
-                "https://staging-crashsymbolcollector-pa.googleapis.com",
-            ]
-            self.uploader.upload_from_zip(zip_path, servers=servers)
-
-            # 2 symbol files * 2 servers = 4 direct binary runs, 1 binary query
-            self.assertEqual(self.mock_env.run.call_count, 4)
-            self.mock_bzl.query_artifacts.assert_called_once_with(
-                ["@breakpad//:sym_upload"]
-            )
+            self.uploader.upload_from_zip(self.zip)
 
     def test_upload_from_zip_missing_raises_file_not_found(self):
-        missing_zip = Path("/non/existent/symbols.zip")
         with self.assertRaises(FileNotFoundError):
-            self.uploader.upload_from_zip(missing_zip)
+            self.uploader.upload_from_zip(Path(self.temp_dir.name) / "missing.zip")
+        self.mock_bzl.run.assert_not_called()
 
-    def test_upload_from_zip_ignore_failures(self):
-        failed_proc = subprocess.CompletedProcess(args=[], returncode=1)
-        self.mock_env.run.side_effect = build_environment.CommandFailedException(
-            "Upload failed", failed_proc
-        )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_path = Path(tmpdir) / "symbols.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("broken.sym", "broken content")
-
-            # Should not raise when ignore_failures is True
-            with self.assertLogs(level="WARNING") as cm:
-                self.uploader.upload_from_zip(zip_path, ignore_failures=True)
-            self.assertTrue(any("Failed to process" in line for line in cm.output))
-
-    def test_upload_from_zip_propagates_failure_when_ignore_failures_false(self):
-        failed_proc = subprocess.CompletedProcess(args=[], returncode=1)
-        self.mock_env.run.side_effect = build_environment.CommandFailedException(
-            "Upload failed", failed_proc
-        )
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_path = Path(tmpdir) / "symbols.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("broken.sym", "broken content")
-                zf.writestr("other.sym", "other content")
-
-            with self.assertRaises(build_environment.CommandFailedException):
-                self.uploader.upload_from_zip(zip_path, ignore_failures=False)
-
-    def test_upload_from_zip_no_symbol_files_skips_binary_lookup(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_path = Path(tmpdir) / "no_symbols.zip"
-            with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("README.txt", "no symbols here")
-
-            self.uploader.upload_from_zip(zip_path)
-
-            self.mock_bzl.query_artifacts.assert_not_called()
-            self.mock_env.run.assert_not_called()
-
-    def test_upload_artifact_unresolvable_binary_raises(self):
-        self.mock_bzl.query_artifacts.return_value = []
-        with self.assertRaises(FileNotFoundError):
-            self.uploader.upload_artifact(Path("/tmp/emulator.sym"))
-
-    def test_upload_artifact_cross_compile_uses_host_sym_upload(self):
+    def test_cross_compile_runs_tool_for_host_platform(self):
         self.mock_env.is_cross_compile.return_value = True
-        self.mock_env.is_windows.return_value = True
         host_bzl = MagicMock()
-        host_sym_upload_bin = Path(self.temp_dir.name) / "host_sym_upload.exe"
-        host_sym_upload_bin.write_text("MZ")
-        host_bzl.query_artifacts.return_value = [host_sym_upload_bin]
         self.mock_bzl.with_host_platform.return_value = host_bzl
 
-        sym_file = Path("C:/tmp/qemu-system-aarch64.pdb.sym")
-        self.uploader.upload_artifact(sym_file)
+        self.uploader.upload_from_zip(self.zip)
 
         self.mock_bzl.with_host_platform.assert_called_once_with()
-        host_bzl.build.assert_called_once_with(
-            ["@breakpad//:sym_upload"],
-            allow_analysis_cache_discard=True,
-        )
-        host_bzl.query_artifacts.assert_called_once_with(
-            ["@breakpad//:sym_upload"],
-            allow_analysis_cache_discard=True,
-        )
-        self.mock_bzl.build.assert_not_called()
-        self.mock_bzl.query_artifacts.assert_not_called()
-        self.mock_env.run.assert_called_once_with(
-            [
-                str(host_sym_upload_bin),
-                "-p",
-                str(sym_file),
-                "https://prod-crashsymbolcollector-pa.googleapis.com",
-                "test_key_123",
-            ]
-        )
+        self.mock_bzl.run.assert_not_called()
+        self.run_params(host_bzl)
 
 
 if __name__ == "__main__":

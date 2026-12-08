@@ -33,9 +33,19 @@ except ImportError:
     from host import host_resources
 
 try:
-    from services.log_handler import mask_command, redact_secrets, register_secret
+    from services.log_handler import (
+        SECRET_ENV_VARS,
+        mask_command,
+        redact_secrets,
+        register_secret,
+    )
 except ImportError:
-    from log_handler import mask_command, redact_secrets, register_secret
+    from log_handler import (
+        SECRET_ENV_VARS,
+        mask_command,
+        redact_secrets,
+        register_secret,
+    )
 
 _SYSTEM_TO_TARGET = {
     "linux": "linux_x64",
@@ -206,7 +216,7 @@ class BazelEnvironment:
         self._start_time = time.time()
         self._cmd_env = env_dict.copy()
         self._cmd_env["PYTHONUNBUFFERED"] = "1"
-        for env_secret_key in ("EMULATOR_SYMBOL_SERVER_KEY", "GEMINI_API_KEY"):
+        for env_secret_key in SECRET_ENV_VARS:
             val = self._cmd_env.get(env_secret_key)
             if isinstance(val, str):
                 register_secret(val)
@@ -277,8 +287,7 @@ class BazelEnvironment:
         secrets = [
             getattr(self, "crashpad_symbol_server_key", None),
             getattr(self, "gemini_api_key", None),
-            self._cmd_env.get("EMULATOR_SYMBOL_SERVER_KEY"),
-            self._cmd_env.get("GEMINI_API_KEY"),
+            *(self._cmd_env.get(name) for name in SECRET_ENV_VARS),
         ]
         str_secrets = [s for s in secrets if isinstance(s, str) and s]
         for s in str_secrets:
@@ -298,9 +307,9 @@ class BazelEnvironment:
         """
         Asynchronously runs a command, with a choice to stream or capture output.
         """
-        if not env:
-            env = {}
-        env.update(self.get_env())
+        run_env = self.get_env().copy()
+        if env:
+            run_env.update(env)
         if not cwd:
             cwd = self.repo_root
 
@@ -313,7 +322,7 @@ class BazelEnvironment:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
-            env=env,
+            env=run_env,
         )
 
         stdout: str | None = None
@@ -382,7 +391,8 @@ class BazelEnvironment:
             cmd: The command to be executed.
             capture_output: Whether to capture stdout and stderr, instead of
                 logging them.
-            env: Extra environment variables.
+            env: Extra environment variables. They take precedence over the
+                configured environment.
             cwd: The current working directory. Defaults to the repo root.
             throw_on_failure: Whether to raise an exception on command failure.
             timeout: Timeout of the command.
