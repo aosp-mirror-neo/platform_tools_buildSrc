@@ -70,7 +70,6 @@ gson = "com.google.code.gson:gson:2.15.0"
 guava = { module = "com.google.guava:guava", version.ref = "guava" }
 javapoet = "com.squareup:javapoet:1.13.0"
 jaxb-runtime = { module = "org.glassfish.jaxb:jaxb-runtime", version.ref = "jaxb" }
-javax-inject = "javax.inject:javax.inject:1"
 jimfs = "com.google.jimfs:jimfs:1.1"
 jopt = "net.sf.jopt-simple:jopt-simple:4.9"
 juniversalchardet = "com.googlecode.juniversalchardet:juniversalchardet:1.0.3"
