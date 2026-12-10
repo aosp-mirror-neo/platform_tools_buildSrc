@@ -148,12 +148,17 @@ public abstract class CheckApiCompatibilityTask extends DefaultTask {
         Boolean allowBreakingChanges = shouldAllowBreakingChanges(currentVersion, referenceVersion);
 
         // @Incubating APIs may change between minor versions, so remove them from both
-        // signature files before comparing.
+        // signature files before comparing, while retaining reference @Incubating APIs
+        // that were promoted unchanged to stable in the current API.
         File stableCurrentApiFile = new File(getTemporaryDir(), "current-stable.txt");
         File stableReferenceApiFile = new File(getTemporaryDir(), "reference-stable.txt");
         try {
-            IncubatingApiFilter.removeIncubatingApis(currentApiSignatureFile.toPath(), stableCurrentApiFile.toPath());
-            IncubatingApiFilter.removeIncubatingApis(referenceApiSignatureFile.toPath(), stableReferenceApiFile.toPath());
+            IncubatingApiFilter.removeIncubatingApis(
+                    currentApiSignatureFile.toPath(), stableCurrentApiFile.toPath());
+            IncubatingApiFilter.filterReferenceApis(
+                    referenceApiSignatureFile.toPath(),
+                    stableCurrentApiFile.toPath(),
+                    stableReferenceApiFile.toPath());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
